@@ -21,12 +21,12 @@
 
 ## 目录
 
-- [快速开始](#快速开始) —— 一条 `docker run` 就跑起来
+- [快速开始](#快速开始) 
   - [服务端](#服务端一条-docker-run) · [客户端](#客户端)
-- [为什么需要它](#为什么需要它) —— 它解决什么问题
-- [核心原理](#核心原理) —— 怎么工作、为什么这么设计
+- [为什么需要它](#为什么需要它) 
+- [核心原理](#核心原理) 
 - [特性](#特性) · [平台能力](#平台能力)
-- [版本与下载](#版本与下载) —— 当前版本与产物下载 · [更新日志](CHANGELOG.md)
+- [版本与下载](#版本与下载) [更新日志](CHANGELOG.md)
 - [目录结构](#目录结构) · [文档](#文档)
 - [安全提示](#安全提示) · [开源协议](#开源协议)
 
@@ -34,11 +34,9 @@
 
 ## 快速开始
 
-### 服务端（一条 docker run）
+### 服务端
 
-镜像已发布在 GHCR 上（**公开，无需登录**，含 `amd64` + `arm64` 双架构）——
-**不用 clone 仓库，也不用本地构建**，拉下来直接跑。
-
+镜像已发布在 GHCR 上
 需要设置的配置就下面这几项：
 
 | 变量 | 填什么 |
@@ -129,7 +127,7 @@ docker run -d --name clipbridge \
 镜像里同时包含 **Go 二进制**与 **Nginx**，一个容器搞定，没有额外依赖。
 
 **端口**：家庭宽带的 80 / 443 通常被运营商封锁，所以对外统一用 **8443**。
-改端口时 `-p` 与 `CLIPBRIDGE_PUBLIC_BASE_URL` 里的端口号要同步改 ——
+改端口时 `-p` 与 `CLIPBRIDGE_PUBLIC_BASE_URL` 里的端口号要同步改
 后者是客户端拿图片地址的前缀，不改的话图片打不开。
 
 **换版本**：把镜像 tag `1.0.0.1` 换成目标版本即可（GHCR 上目前有 `1.0.0.1` 与 `sha-<提交>` 两类标签）。
@@ -165,7 +163,7 @@ go run ./cmd/clipbridge -config config.example.yaml
   解压后双击 `ClipBridge.exe` 启动（**单文件，自带 .NET 8 运行时**，不需要预装任何东西）。
   首次启动会弹出设置窗口，填服务端地址（`https://nas.example.com:8443`）+ 配对码即可，之后常驻托盘。
   自行构建：`cd clients/windows/src && dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true`
-  —— 最后那个参数才会把 WPF / VC 原生库也内嵌，得到真正的单文件。
+
 - **Android**：可直接装 [Releases](../../releases/latest) 里的 `clipbridge-android-1.0.0.1.apk`；
   或自行 `cd clients/android && gradle assembleDebug`，产物在 `app/build/outputs/apk/debug/`。
   装好后打开 App → 填服务端地址（`https://nas.example.com:8443`）→ 配对 → **开启无障碍服务**，
@@ -274,7 +272,7 @@ sequenceDiagram
 └─────────────────────────────────────────────────────────┘
 ```
 
-关键细节：写剪贴板**之前**先登记 hash，而不是之后 —— 否则写入触发的监听事件来不及查到，回环就漏了。Windows 与 Android 两端都是这个顺序。
+关键细节：写剪贴板**之前**先登记 hash，而不是之后，否则写入触发的监听事件来不及查到，回环就漏了。Windows 与 Android 两端都是这个顺序。
 
 ### 5. Android 的硬限制与取舍
 
@@ -282,7 +280,7 @@ sequenceDiagram
 
 > Android 10+ 起，后台应用**无法读取剪贴板**，且**没有任何权限可以申请**。
 > AOSP `ClipboardService.clipboardAccessAllowed` 只对这几个身份放行读操作：
-> 当前持有焦点的应用、默认输入法、SystemUI、ContentCapture 服务、Autofill 服务 ——
+> 当前持有焦点的应用、默认输入法、SystemUI、ContentCapture 服务、Autofill 服务
 > **无障碍服务不在豁免名单里**。写入则不受限制（`OP_WRITE_CLIPBOARD` 直接放行）。
 
 所以 ClipBridge 在 Android 上这样做：
@@ -311,13 +309,13 @@ sequenceDiagram
 ## 特性
 
 - ✅ 文本 / 图片**双向实时**同步
-- ✅ 只同步**当前这一次**操作，历史内容不重发（补推窗口可配）
+- ✅ 只同步**当前这一次**操作，历史内容不重发
 - ✅ Android 端**下行零提示**：内容静默写入剪贴板，不弹任何"收到内容"的提醒
 - ✅ Android **后台保护**：划掉最近任务后连接不断（`stopWithTask=false`），开机自启 + 看门狗自动恢复
 - ✅ 端到端加密（可选，AES-256-GCM，服务端只做密文盲转发）
 - ✅ 敏感内容正则过滤 + 应用排除列表
 - ✅ 历史记录自动过期（默认 7 天）
-- ✅ **单镜像**部署：Go 二进制与 Nginx 打在同一个镜像里，一条命令起服务
+- ✅ **单镜像**部署：Go 二进制与 Nginx 打包在同一个镜像里，只需要一条命令就能跑起来
 - ✅ SQLite 零运维，纯 Go 驱动，可静态编译、可交叉编译
 - ✅ 配对码支持多台设备复用（也可配置永久固定码）+ HMAC Token 鉴权 + 每设备限流
 
@@ -338,7 +336,7 @@ sequenceDiagram
 | `clipbridge-windows-1.0.0.1-x64.zip` | Windows 10/11 x64 | 桌面客户端，解压后直接运行（单文件 exe，自带 .NET 8 运行时） |
 | `SHA256SUMS.txt` | — | 上述文件的 SHA-256 校验和 |
 
-**Docker 部署不需要下载二进制** —— 镜像已发布在 GHCR 上（公开，`amd64` + `arm64`）：
+**Docker 部署不需要下载二进制** —— 镜像已发布在 GHCR 上（包含amd64和arm64）：
 `ghcr.io/hemuxd/clipbridge:1.0.0.1`。用一条 `docker run` 拉取运行即可，
 完整步骤（配置项、证书）见上面的[快速开始](#快速开始)。
 
@@ -392,7 +390,7 @@ clipbridge/
 
 ## 安全提示
 
-- 全链路必须 TLS（Android 9+ 默认禁止明文 HTTP）
+- 安卓端必须使用TLS（Android 9+ 默认禁止明文 HTTP）
 - 敏感内容建议配置正则黑名单，避免密码 / 验证码被同步
 - 服务端历史记录支持自动过期，可手动一键清空
 
