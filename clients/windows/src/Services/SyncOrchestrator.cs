@@ -38,7 +38,7 @@ public sealed class SyncOrchestrator : IDisposable
         _client = client;
         _cache = new HashCache(300);
 
-        _clipboard = new ClipboardService(_cache, ShouldSyncClipboard);
+        _clipboard = new ClipboardService(_cache, ShouldSyncClipboard, _sta);
         _screenshots = new ScreenshotWatcher(_cache, ShouldSyncScreenshot);
 
         _clipboard.ContentCaptured += OnLocalContentCaptured;
@@ -89,6 +89,12 @@ public sealed class SyncOrchestrator : IDisposable
     {
         _clipboard.Stop();
         _screenshots.Stop();
+        _client.Stop();
+    }
+
+    /// <summary>取消配对后断开连接与重连循环；本地监听保留（无 Token 时不上行）。</summary>
+    public void Disconnect()
+    {
         _client.Stop();
     }
 
@@ -307,7 +313,29 @@ public sealed class SyncOrchestrator : IDisposable
                     // 先写剪贴板（用户最直接的感知方式），再往磁盘留一份。
                     // 注意必须切到 STA 线程：下行事件来自 ThreadPool 的 MTA 线程，
                     // 直接在 MTA 上调 Clipboard 会抛 ThreadStateException。
-                    var ok = await _sta.InvokeAsync(() => ClipboardService.WriteImage(bytes));
+                    // 写入与“补登记本机回读哈希”放在同一个 STA 任务里，避免竞态：
+                    // 写剪贴板会触发 WM_CLIPBOARDUPDATE，监听方的读取任务排在它之后，
+                    // 所以返回前要把哈希登记进去，紧接着那一跳才能命中缓存。
+                    // 捕获侧把 DIB 重新编码成 PNG，与发送端的哈希口径不同（截图是原始
+                    // 文件字节、剪贴板图是发送端自己的 EncodePng 结果）；只登记
+                    // payload.Hash 挡不住这次回调，收到的图会被当成新内容再上传一次。
+                    var ok = await _sta.InvokeAsync(() =>
+                    {
+                        if (!ClipboardService.WriteImage(bytes)) return false;
+
+                        try
+                        {
+                            using var back = Clipboard.GetImage();
+                            if (back is not null)
+                                _cache.Add(Hashing.Sha256Hex(ClipboardService.EncodePng(back)));
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn($"登记下行图片哈希失败：{ex.GetType().Name}: {ex.Message}");
+                        }
+
+                        return true;
+                    });
 
                     string? savedPath = null;
                     if (_settings.SaveReceivedImages)
@@ -485,7 +513,7 @@ public sealed class SyncOrchestrator : IDisposable
         ClipboardContent? content;
         try
         {
-            content = ClipboardService.ReadCurrent();
+            content = await _clipboard.ReadCurrentAsync();
         }
         catch (Exception ex)
         {

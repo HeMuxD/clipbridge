@@ -26,6 +26,7 @@ public sealed class ClipboardService : IDisposable
 {
     private readonly HashCache _cache;
     private readonly Func<bool> _shouldSync;
+    private readonly StaDispatcher _sta;
     private MessageWindow? _window;
     private bool _disposed;
 
@@ -37,10 +38,13 @@ public sealed class ClipboardService : IDisposable
 
     public bool IsListening { get; private set; }
 
-    public ClipboardService(HashCache cache, Func<bool> shouldSync)
+    public ClipboardService(HashCache cache, Func<bool> shouldSync, StaDispatcher? sta = null)
     {
         _cache = cache;
         _shouldSync = shouldSync;
+        // 读取与写入共用同一个 STA 派发器时，队列顺序保证：
+        // 写入任务（含回读哈希登记）完成后，WM_CLIPBOARDUPDATE 触发的读取任务才执行。
+        _sta = sta ?? new StaDispatcher();
     }
 
     /// <summary>
@@ -105,11 +109,25 @@ public sealed class ClipboardService : IDisposable
         ListenerStateChanged?.Invoke(false);
     }
 
-    private void OnClipboardUpdated()
+    private async void OnClipboardUpdated()
     {
         if (!_shouldSync()) return;
 
-        var content = ReadClipboard();
+        // 关键：WM_CLIPBOARDUPDATE 由 MessageWindow.WndProc 用 ThreadPool.QueueUserWorkItem
+        // 派发到 MTA 线程池线程。而 WinForms 的 Clipboard（底层 OLE）要求调用线程是 STA，
+        // 在 MTA 上调用 ContainsText() 会抛 ThreadStateException（或恒返回 false），
+        // 表现为「复制了却永远不同步」且无任何日志线索。
+        // 所以读取必须统一派发到 STA 线程执行。
+        ClipboardContent? content;
+        try
+        {
+            content = await _sta.InvokeAsync(ReadClipboard);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"读取剪贴板失败：{ex.GetType().Name}: {ex.Message}");
+            return;
+        }
         if (content is null) return;
 
         // 哈希已经在缓存里，说明这条内容不属于"当前这一次新操作"：
@@ -131,9 +149,10 @@ public sealed class ClipboardService : IDisposable
 
     /// <summary>
     /// 读取"此刻"的剪贴板内容，供「立即同步剪贴板」这类手动触发使用。
-    /// 必须在 STA 线程上调用（WinForms 的 Clipboard API 要求）。
+    /// 内部统一派发到 STA 线程执行（WinForms 的 Clipboard API 要求），
+    /// 因此调用方无需关心自己是否在 STA 线程上。
     /// </summary>
-    public static ClipboardContent? ReadCurrent() => ReadClipboard();
+    public Task<ClipboardContent?> ReadCurrentAsync() => _sta.InvokeAsync(ReadClipboard);
 
     /// <summary>
     /// 读取当前剪贴板内容。优先取文本，其次取图片。
@@ -180,8 +199,12 @@ public sealed class ClipboardService : IDisposable
                 // 剪贴板被占用，短暂等待后重试
                 Thread.Sleep(60);
             }
-            catch
+            catch (Exception ex)
             {
+                // 别静默吞：以前这里的 catch { return null; } 会把
+                // ThreadStateException（MTA 线程调 OLE）一并吃掉，
+                // 于是「复制后不同步」和「剪贴板为空」在外观上完全无法区分。
+                Log.Warn($"读取剪贴板失败：{ex.GetType().Name}: {ex.Message}");
                 return null;
             }
         }
@@ -237,16 +260,22 @@ public sealed class ClipboardService : IDisposable
                 using var image = Image.FromStream(ms);
 
                 // 必须复制一份交给剪贴板：Image.FromStream 的流不能被提前释放。
-                // ⚠️ 这个 Bitmap 不能 using —— SetDataObject(copy: true) 会自己
-                // 持有它并负责销毁；在这里提前 Dispose 会导致剪贴板拿到已释放的位图
-                // （粘贴时表现为空白或抛异常）。
+                // SetDataObject(copy: true) 会把数据刷进剪贴板共享内存（OleFlushClipboard），
+                // 但不接管托管对象的生命周期。Bitmap 的 GDI+ 资源只能显式 Dispose，
+                // 否则每收到一张图就泄漏一份原生内存 + GDI 句柄。
                 var bitmap = new Bitmap(image);
+                try
+                {
+                    var data = new DataObject();
+                    data.SetData(DataFormats.Bitmap, true, bitmap);
 
-                var data = new DataObject();
-                data.SetData(DataFormats.Bitmap, true, bitmap);
-
-                Clipboard.SetDataObject(data, copy: true, retryTimes: 3, retryDelay: 50);
-                return true;
+                    Clipboard.SetDataObject(data, copy: true, retryTimes: 3, retryDelay: 50);
+                    return true;
+                }
+                finally
+                {
+                    bitmap.Dispose();
+                }
             }
             catch (ExternalException)
             {
@@ -268,5 +297,6 @@ public sealed class ClipboardService : IDisposable
         if (_disposed) return;
         _disposed = true;
         Stop();
+        _sta.Dispose();
     }
 }

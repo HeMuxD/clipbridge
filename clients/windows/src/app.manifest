@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="ClipBridge.app" />
+  <assemblyIdentity version="1.0.0.1" name="ClipBridge.app" />
 
   <!-- 以普通用户权限运行。剪贴板监听与截图目录监控都不需要管理员权限。 -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">

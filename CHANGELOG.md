@@ -7,7 +7,8 @@
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
-| **v1.0.0** | 2026-10-25 | 首个正式版：Windows 端新增「右键 → 发送到 → 使用 ClipBridge 推送到其他设备」，与 Android 的分享菜单对齐；三端版本号统一 1.0.0 |
+| **v1.0.0.1** | 2026-12-27 | Windows 修复：剪贴板读取 MTA→STA、收图 GDI 泄漏、图片回哈希回环；设置窗口显示版本并锁定配对信息。感谢 Issue #1 提交者 **FairyXH** |
+| v1.0.0 | 2026-10-25 | 首个正式版：Windows 端新增「右键 → 发送到 → 使用 ClipBridge 推送到其他设备」，与 Android 的分享菜单对齐；三端版本号统一 1.0.0 |
 | v0.9.9 | 2026-10-21 | 版本号体系重整（0.0.x → 0.9.x）；Windows 客户端禁用系统代理，修掉 Clash / v2ray 环境下连不上自建服务端；本次同时发布 v0.0.12 的 14 项修复 |
 | v0.0.12 | 2026-10-21 | 代码审查批量修复：首次配对后图片上传 401、敏感过滤假开关、Android 分享入口主题崩溃风险、ws 回调自激重连、协议 ack/hello 缺口等 14 项；补 Gradle Wrapper |
 | **v0.0.11** | 2026-10-12 | 真正修掉「一张截图三端各出现两份」—— 元凶是小米相册云同步把截图压缩后推到另一台手机，用像素指纹（dHash）去重阻断 |
@@ -21,6 +22,44 @@
 | v0.0.3 | 2026-10-12 | 证书可在容器内自动签发与续期（可选），并修掉两个真机部署才暴露的致命问题 |
 | v0.0.2 | 2026-09-30 | Android 后台保护、诊断面板收敛、配对持久化、图标重做 |
 | v0.0.1 | 2026-09-29 | 首个对外发布版本 |
+
+---
+
+## v1.0.0.1 改动内容（2026-12-27）
+
+小版本修复。问题定位与验证来自 Issue #1 的提交者 [**FairyXH**](https://github.com/FairyXH)（原 fork 提交 `f1aaba7`、`7c868a8`），本版按主仓库代码重新实现并验证。**本版只处理这三处 Windows 修复与相应 UI 对齐，Issue 中 Android Root/LSPosed 相关功能不并入主仓库。**
+
+### Windows：修复三个问题
+
+#### 1. 复制后完全不同步（剪贴板读取跑在 MTA 线程）
+
+- `MessageWindow.WndProc` 用 `ThreadPool.QueueUserWorkItem` 派发 `WM_CLIPBOARDUPDATE`，回调在线程池（MTA）线程；
+- WinForms 的 `Clipboard` 底层是 OLE，必须在 STA 线程调用。`ClipboardService.ReadClipboard` 在 MTA 上调 `ContainsText()` 会抛 `ThreadStateException`（或恒为 false），异常又被 `catch { return null; }` 静默吞掉——表现为「复制了却永远不同步」，日志一条线索都没有，与「剪贴板为空」无法区分；
+- 修复：`ClipboardService` 内置 STA 派发器，读取统一派发到 STA 线程；读取/写入共用同一个 STA 派发器以保证执行顺序；`SyncOrchestrator.ForceSyncNowAsync` 也经 STA 读取；兜底 catch 改为 `Log.Warn`。
+
+#### 2. `WriteImage` 从不释放 Bitmap，每次收图泄漏 GDI 资源
+
+- `new Bitmap(image)` 后没有释放；原注释误以为 `SetDataObject(copy: true)` 会接管并销毁托管对象。实际上 `copy: true` 只调用 `OleFlushClipboard` 把数据刷进剪贴板共享内存，不接管托管对象生命周期；
+- 按 1080p 截图估算每张约泄漏 8MB 原生内存 + 1 个 GDI 句柄，进程不退就持续增长；
+- 修复：用 `try/finally` 在写入后 `bitmap.Dispose()`。
+
+#### 3. 图片哈希口径不一致，收到的图被「再上传一次」
+
+- 发送端用原始文件字节（截图路径）或自己的 `EncodePng` 结果（剪贴板路径）算 SHA-256；接收端写完剪贴板、系统回调再捕获时，会把 DIB 重新编码为 PNG，哈希必然改变；
+- 接收端只登记了 `payload.Hash`，挡不住这次回调，于是每张收到的图都会被当成新内容回传一轮；
+- 修复：写入剪贴板的同一个 STA 任务里立刻回读 `Clipboard.GetImage()` → `EncodePng` → 把本机读回来会算出的哈希补登记进 `HashCache`，掐断回环。
+
+### Windows UI 与 Android 对齐
+
+- 设置窗口底部显示当前版本：取自程序集元数据（csproj 的 `<Version>`），保证显示的版本与实际构建版本一致；
+- 配对成功（持有 Token）后，「服务端地址 / 设备名称 / 配对码」三个输入框变灰不可编辑；配对按钮变为「取消配对」，确认后清除 Token、断开连接并解锁三个字段。行为与 Android 端一致。
+
+### 版本号
+
+- 三端统一到 **1.0.0.1**：服务端 `internal/buildinfo.Version`、Windows `<Version>`、Android `versionName`（`versionCode` 10000 → **10001**）；
+- 两个 Dockerfile 的 `ARG VERSION`、`docker-compose.yml` 默认值、`scripts/build.sh` 默认值、README 同步更新；
+- Docker 构建工作流与 standalone Dockerfile 的版本解析支持第四段补丁号；
+- Windows 设置窗口显示的版本为 `1.0.0.1`，与程序集版本一致。
 
 ---
 

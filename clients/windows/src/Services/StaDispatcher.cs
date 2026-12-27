@@ -10,9 +10,11 @@ namespace ClipBridge.Services;
 /// 直接调用 <c>Clipboard.SetDataObject</c> 会抛 <see cref="ThreadStateException"/>
 /// （"在可以调用 OLE 之前，必须将当前线程设置为单线程单元(STA)模式"）。
 ///
-/// 读取那条路是对的 —— <c>ClipboardService</c> 给消息泵线程显式设了 STA；
-/// 但下行写入忘了做同样的事，于是异常被写入失败的 <c>catch</c> 吞掉，
-/// 表现就是"远端内容能下载、能落盘，却永远写不进剪贴板"。
+/// 读取与写入两条路都必须经过这里：
+/// WM_CLIPBOARDUPDATE 由 MessageWindow 投递到线程池（MTA），WebSocket 接收循环
+/// 也跑在 ThreadPool（MTA）上，二者直接调用 Clipboard API 都会抛
+/// <see cref="ThreadStateException"/>。读取那条路曾经漏掉这一步，
+/// 异常被捕获后静默返回 null，表现就是"复制了却永远不同步"。
 ///
 /// 这里起一条专用的 STA 线程当"邮差"：调用方把委托排进队列并异步等待结果，
 /// 既不阻塞 UI，也不占用 ThreadPool 线程去做 OLE 调用。

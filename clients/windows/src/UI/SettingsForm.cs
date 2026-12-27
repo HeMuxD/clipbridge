@@ -34,6 +34,19 @@ public sealed class SettingsForm : Form
     /// <summary>是否正在跑一次配对请求（期间配对按钮要禁用）</summary>
     private bool _pairing;
 
+    /// <summary>
+    /// 当前程序版本。直接取程序集元数据（由 csproj 的 &lt;Version&gt; 生成），
+    /// 不手写字符串 —— 这样显示的版本永远和实际构建的版本一致。
+    /// </summary>
+    private static string CurrentVersion
+    {
+        get
+        {
+            var v = typeof(SettingsForm).Assembly.GetName().Version;
+            return v is null ? "未知" : v.ToString();
+        }
+    }
+
     public SettingsForm(AppSettings settings, SyncOrchestrator orchestrator)
     {
         _settings = settings;
@@ -234,6 +247,17 @@ public sealed class SettingsForm : Form
         };
         Controls.Add(openLogs);
 
+        // ---- 当前版本（放在底部按钮行中间的空位，不干扰原有布局） ----
+        var versionLabel = new Label
+        {
+            Text = $"当前版本 v{CurrentVersion}",
+            Location = new Point(120, buttonTop + 5),
+            Size = new Size(200, 20),
+            ForeColor = Color.Gray,
+            TextAlign = ContentAlignment.MiddleLeft,
+        };
+        Controls.Add(versionLabel);
+
         CancelButton = cancel;
     }
 
@@ -289,7 +313,7 @@ public sealed class SettingsForm : Form
         _imageFolder.Text = SettingsStore.ResolveImageFolder(_settings);
 
         UpdateImageFolderEnabled();
-        UpdatePairButtonState();
+        UpdatePairingState();
         _connStatus.Text = _orchestrator.IsConnected
             ? "已连接"
             : (string.IsNullOrEmpty(_settings.Token) ? "未配对" : "未连接");
@@ -297,12 +321,29 @@ public sealed class SettingsForm : Form
     }
 
     /// <summary>
-    /// 配对按钮何时可点：地址填了、且当前没有正在跑的配对请求。
+    /// 配对按钮何时可点：未配对时要求地址已填；已配对时按钮变成「取消配对」，
+    /// 不依赖输入框（此时三个字段已锁定）并且不能与正在进行的配对请求并发。
     /// 由地址输入框的 TextChanged 实时驱动。
     /// </summary>
     private void UpdatePairButtonState()
     {
-        _pairButton.Enabled = !_pairing && !string.IsNullOrWhiteSpace(_serverUrl.Text);
+        var paired = !string.IsNullOrEmpty(_settings.Token);
+        _pairButton.Enabled = !_pairing && (paired || !string.IsNullOrWhiteSpace(_serverUrl.Text));
+    }
+
+    /// <summary>
+    /// 与 Android 端对齐：配对成功后锁定「服务端地址 / 设备名 / 配对码」三个字段，
+    /// 避免误改之后连接对不上；要修改必须先「取消配对」。已配对时配对按钮变为
+    /// 「取消配对」，再次点击先确认再解锁。
+    /// </summary>
+    private void UpdatePairingState()
+    {
+        var paired = !string.IsNullOrEmpty(_settings.Token);
+        _serverUrl.Enabled = !paired;
+        _deviceName.Enabled = !paired;
+        _pairCode.Enabled = !paired;
+        _pairButton.Text = paired ? "取消配对" : "配对 / 重新配对";
+        UpdatePairButtonState();
     }
 
     /// <summary>关掉"另存一份"后，目录框与两个按钮都失去意义</summary>
@@ -351,6 +392,24 @@ public sealed class SettingsForm : Form
 
     private void OnPairClick(object? sender, EventArgs e)
     {
+        if (!string.IsNullOrEmpty(_settings.Token))
+        {
+            var choice = MessageBox.Show(this,
+                "取消配对？\n\n会断开与服务端的连接。\n服务端地址、设备名会保留下来，重新配对时不用重敲。",
+                "取消配对", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (choice != DialogResult.Yes) return;
+
+            _settings.Token = "";
+            SettingsStore.Save(_settings);       // 清掉 token.bin
+            _orchestrator.Disconnect();          // 断开当前连接/重连循环
+            UpdatePairingState();
+            _connStatus.Text = "未配对";
+            _connStatus.ForeColor = Color.Gray;
+            _status.Text = "已取消配对，现在可以修改上面的信息了";
+            Log.Info("用户取消配对");
+            return;
+        }
+
         var url = _serverUrl.Text.Trim();
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -407,6 +466,7 @@ public sealed class SettingsForm : Form
                     if (ok)
                     {
                         _pairCode.Text = "";
+                        UpdatePairingState();   // 配对成功 → 锁定三个字段，按钮变「取消配对」
                         _status.Text = "配对成功，正在建立连接…";
                         _orchestrator.Reload();
                     }
@@ -517,7 +577,7 @@ public sealed class SettingsForm : Form
         {
             BeginInvoke(() =>
             {
-                _connStatus.Text = connected ? "已连接" : "未连接";
+                _connStatus.Text = connected ? "已连接" : (string.IsNullOrEmpty(_settings.Token) ? "未配对" : "未连接");
                 _connStatus.ForeColor = connected ? Color.SeaGreen : Color.Gray;
             });
         }

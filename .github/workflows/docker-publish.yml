@@ -102,9 +102,9 @@ jobs:
           #   v0.9.9-rc1    → tag 0.9.9-rc1，  服务端版本号 0.9.9
           #   v0.9.9        → tag 0.9.9，      服务端版本号 0.9.9
           IMAGE_TAG="${VERSION}"
-          APP_VERSION="$(echo "$VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')"
+          APP_VERSION="$(echo "$VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?')"
 
-          # 取不出三段式版本号就失败。宁可报错也不要发出一个版本号错乱的镜像。
+          # 取不出三段式/四段式版本号就失败。宁可报错也不要发出一个版本号错乱的镜像。
           if [ -z "$APP_VERSION" ]; then
             echo "::error::无法从 '${VERSION}' 解析出语义化版本号（形如 1.2.3）。"
             echo "        请确认 tag 形如 v1.2.3 / v1.2.3-image / v1.2.3-rc1。"
@@ -127,7 +127,7 @@ jobs:
           # latest 只在正式版打。带连字符的（v0.9.9-rc1、-beta）视为预发布，不覆盖 latest，
           # 否则一个测试版就会把所有人的 latest 顶掉。
           # workflow_dispatch 没有 tag，GITHUB_REF_NAME 是分支名，同样不该动 latest。
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             TAGS="${TAGS},${IMAGE_REF}:latest"
           fi
 
